@@ -1,0 +1,326 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * Huawei AP6050DN (Qualcomm IPQ8068, 2x QCA9984, 256 MiB RAM, 128 MiB NAND, 4 MiB SPI-NOR)
+ *
+ * Notes:
+ *  - The vendor U-Boot (APPSBL, no tftpboot/bootm) boots a "FatAP" container from one of two
+ *    banks (KERNELA/ROOTFSA or KERNELB/ROOTFSB). The image build patches the bank into the
+ *    kernel command line below (ubi.mtd=ROOTFSA/B).
+ *  - A zImage with AUTO_ZRELADDR decompresses to (load address & 0xf8000000) + 0x208000;
+ *    the image is therefore linked/loaded at 0x4a000000 and only RAM from 0x48000000 is used.
+ *  - An external hardware watchdog on GPIO 6 resets the board ~1.6 s after boot unless it is
+ *    toggled; it must be taken over early (CONFIG_GPIO_WATCHDOG_ARCH_INITCALL).
+ */
+
+#include "qcom-ipq8064-v2.0.dtsi"
+
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/soc/qcom,tcsr.h>
+
+/ {
+	model = "Huawei AP6050DN";
+	compatible = "huawei,ap6050dn", "qcom,ipq8064";
+
+	memory@0 {
+		/* Only 0x48000000..0x4fffffff (128 MiB) is used: below it are SBL/TZ/SMEM/U-Boot
+		 * and the zImage decompression area. */
+		reg = <0x48000000 0x08000000>;
+		device_type = "memory";
+	};
+
+	aliases {
+		serial0 = &gsbi4_serial;
+		ethernet0 = &gmac0;
+		ethernet1 = &gmac2;
+
+		led-boot = &led_green;
+		led-failsafe = &led_red;
+		led-running = &led_green;
+		led-upgrade = &led_red;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+		/* the vendor bootloader passes a fixed cmdline -> override it */
+		bootargs-override = "console=ttyMSM0,115200n8 ubi.mtd=ROOTFSA ubi.block=0,rootfs root=/dev/ubiblock0_1 rootfstype=squashfs rootwait";
+	};
+
+	/* External hardware watchdog (like Huawei AP4050DN/AP6010DN), toggled via GPIO 6. */
+	watchdog {
+		compatible = "linux,wdt-gpio";
+		gpios = <&qcom_pinmux 6 GPIO_ACTIVE_HIGH>;
+		hw_algo = "toggle";
+		hw_margin_ms = <1000>;
+		always-running;
+	};
+
+	/* One bi-colour status LED on two active-low GPIOs. */
+	leds {
+		compatible = "gpio-leds";
+
+		led_green: led-green {
+			function = LED_FUNCTION_STATUS;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&qcom_pinmux 8 GPIO_ACTIVE_LOW>;
+		};
+
+		led_red: led-red {
+			function = LED_FUNCTION_STATUS;
+			color = <LED_COLOR_ID_RED>;
+			gpios = <&qcom_pinmux 9 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	/* Reset-Taster: GPIO 54, aktiv-low (Messung am Geraet 2026-12-01: gedrueckt=low, losgelassen=high) */
+	keys {
+		compatible = "gpio-keys";
+		pinctrl-0 = <&reset_button_pins>;
+		pinctrl-names = "default";
+
+		reset {
+			label = "reset";
+			gpios = <&qcom_pinmux 54 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_RESTART>;
+			debounce-interval = <60>;
+		};
+	};
+};
+
+/* SPI-NOR (GSBI5), same pins as the QCA reference boards */
+&qcom_pinmux {
+	spi_pins: spi_pins {
+		mux {
+			pins = "gpio18", "gpio19";
+			function = "gsbi5";
+			drive-strength = <10>;
+			bias-pull-down;
+		};
+
+		clk {
+			pins = "gpio21";
+			function = "gsbi5";
+			drive-strength = <12>;
+			bias-pull-down;
+		};
+
+		cs {
+			pins = "gpio20";
+			function = "gpio";
+			drive-strength = <10>;
+			bias-pull-up;
+		};
+	};
+};
+
+/* Reset-Taster-Pin */
+&qcom_pinmux {
+	reset_button_pins: reset_button_pins {
+		mux {
+			pins = "gpio54";
+			function = "gpio";
+			bias-pull-up;
+		};
+	};
+};
+
+/* ---------------- Console: GSBI4 ---------------- */
+&gsbi4 {
+	qcom,mode = <GSBI_PROT_I2C_UART>;
+	status = "okay";
+	gsbi4_serial: serial@16340000 {
+		status = "okay";
+	};
+};
+
+/* ---------------- SPI-NOR (mx25l3205d, 4 MiB) ---------------- */
+&gsbi5 {
+	qcom,mode = <GSBI_PROT_SPI>;
+	status = "okay";
+
+	spi4: spi@1a280000 {
+		status = "okay";
+		spi-max-frequency = <50000000>;
+
+		pinctrl-0 = <&spi_pins>;
+		pinctrl-names = "default";
+
+		cs-gpios = <&qcom_pinmux 20 GPIO_ACTIVE_HIGH>;
+
+		flash@0 {
+			compatible = "jedec,spi-nor";
+			spi-max-frequency = <50000000>;
+			reg = <0>;
+
+			partitions {
+				compatible = "fixed-partitions";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				partition@0      { label = "SBL1";       reg = <0x000000 0x010000>; read-only; };
+				partition@10000  { label = "MIBIB";      reg = <0x010000 0x020000>; read-only; };
+				partition@30000  { label = "SBL2";       reg = <0x030000 0x020000>; read-only; };
+				partition@50000  { label = "SBL3";       reg = <0x050000 0x030000>; read-only; };
+				partition@80000  { label = "DDRCONFIG";  reg = <0x080000 0x010000>; read-only; };
+				partition@90000  { label = "SSD";        reg = <0x090000 0x010000>; read-only; };
+				partition@a0000  { label = "TZ";         reg = <0x0a0000 0x030000>; read-only; };
+				partition@d0000  { label = "RPM";        reg = <0x0d0000 0x020000>; read-only; };
+				partition@f0000  { label = "APPSBL";     reg = <0x0f0000 0x100000>; read-only; };
+				partition@1f0000 { label = "APPSBLENV";  reg = <0x1f0000 0x010000>; };
+				partition@200000 { label = "ICT";        reg = <0x200000 0x020000>; read-only; };
+
+/* Huawei product database (magic 0x12345688): base MAC at 0x5b (copies at 0xb7, 0x580) */
+				partition@220000 {
+					label = "BoardData";
+					reg = <0x220000 0x020000>;
+					read-only;
+
+					nvmem-layout {
+						compatible = "fixed-layout";
+						#address-cells = <1>;
+						#size-cells = <1>;
+
+						macaddr_bd: macaddr@5b {
+							compatible = "mac-base";
+							reg = <0x5b 0x6>;
+							#nvmem-cell-cells = <1>;
+						};
+					};
+				};
+				partition@240000 { label = "BoardData-B"; reg = <0x240000 0x020000>; read-only; };
+				partition@260000 { label = "ResultA";     reg = <0x260000 0x060000>; };
+				partition@2c0000 { label = "ResultB";     reg = <0x2c0000 0x060000>; };
+				/* WLAN-Kalibrierung QCA9984 (2 Funkmodule): wie Huawei wifi.sh (dd skip=128|640 bs=32 count=377) */
+				partition@320000 {
+					label = "ArtArgs";
+					reg = <0x320000 0x020000>;
+					read-only;
+
+					nvmem-layout {
+						compatible = "fixed-layout";
+						#address-cells = <1>;
+						#size-cells = <1>;
+
+						precal_art_1000: precal@1000 {
+							reg = <0x1000 0x2f20>;
+						};
+
+						precal_art_5000: precal@5000 {
+							reg = <0x5000 0x2f20>;
+						};
+					};
+				};
+				partition@340000 { label = "Rsv";         reg = <0x340000 0x0c0000>; };
+			};
+		};
+	};
+};
+
+/* ---------------- NAND (128 MiB, vendor layout) ---------------- */
+&nand {
+	status = "okay";
+	pinctrl-0 = <&nand_pins>;
+	pinctrl-names = "default";
+
+	nand@0 {
+		compatible = "qcom,nandcs";
+		reg = <0>;
+		nand-ecc-strength = <4>;
+		nand-bus-width = <8>;
+		nand-ecc-step-size = <512>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0        { label = "SBL1";      reg = <0x00000000 0x00040000>; read-only; };
+			partition@40000    { label = "MIBIB";     reg = <0x00040000 0x00140000>; read-only; };
+			partition@180000   { label = "SBL2";      reg = <0x00180000 0x00140000>; read-only; };
+			partition@2c0000   { label = "SBL3";      reg = <0x002c0000 0x00280000>; read-only; };
+			partition@540000   { label = "DDRCONFIG"; reg = <0x00540000 0x00120000>; read-only; };
+			partition@660000   { label = "SSD";       reg = <0x00660000 0x00120000>; read-only; };
+			partition@780000   { label = "TZ";        reg = <0x00780000 0x00280000>; read-only; };
+			partition@a00000   { label = "RPM";       reg = <0x00a00000 0x00280000>; read-only; };
+			partition@c80000   { label = "APPSBL";    reg = <0x00c80000 0x00780000>; read-only; };
+			/* Firmware-Bereich (Ziel fuer OpenWrt — Layout je nach Install-Strategie) */
+			partition@1400000  { label = "ROOTFSA";   reg = <0x01400000 0x01a00000>; };
+			partition@2e00000  { label = "ROOTFSB";   reg = <0x02e00000 0x01a00000>; };
+			partition@4800000  { label = "KERNELA";   reg = <0x04800000 0x00800000>; };
+			partition@5000000  { label = "KERNELB";   reg = <0x05000000 0x00800000>; };
+			partition@5800000  { label = "RWFS";      reg = <0x05800000 0x01400000>; };
+			partition@6c00000  { label = "EMT";       reg = <0x06c00000 0x01400000>; };
+		};
+	};
+};
+
+/* ---------------- WLAN (2× PCIe ath10k) ---------------- */
+&pcie0 {
+	status = "okay";
+	/delete-property/ pinctrl-0;
+	/delete-property/ pinctrl-names;
+
+	bridge@0,0 {
+		reg = <0x00000000 0 0 0 0>;
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges;
+
+		wifi@1,0 {
+			compatible = "qcom,ath10k";
+			status = "okay";
+			reg = <0x00010000 0 0 0 0>;
+			nvmem-cells = <&macaddr_bd 2>, <&precal_art_1000>;
+			nvmem-cell-names = "mac-address", "pre-calibration";
+		};
+	};
+};
+&pcie1 {
+	status = "okay";
+	/delete-property/ pinctrl-0;
+	/delete-property/ pinctrl-names;
+
+	bridge@0,0 {
+		reg = <0x00000000 0 0 0 0>;
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges;
+
+		wifi@1,0 {
+			compatible = "qcom,ath10k";
+			status = "okay";
+			reg = <0x00010000 0 0 0 0>;
+			nvmem-cells = <&macaddr_bd 3>, <&precal_art_5000>;
+			nvmem-cell-names = "mac-address", "pre-calibration";
+		};
+	};
+};
+
+/* ---------------- Ethernet (Broadcom B50612E PHYs) ---------------- */
+&mdio0 {
+	status = "okay";
+	phy0: ethernet-phy@0 { reg = <0>; };
+	phy1: ethernet-phy@1 { reg = <1>; };
+};
+&gmac0 {
+	status = "okay";
+	qcom,id = <0>;
+	phy-mode = "rgmii-id";  
+	phy-handle = <&phy0>;
+
+	nvmem-cells = <&macaddr_bd 0>;
+	nvmem-cell-names = "mac-address";
+};
+&gmac2 {
+	status = "okay";
+	qcom,id = <2>;
+	phy-mode = "sgmii";     
+	phy-handle = <&phy1>;
+
+	nvmem-cells = <&macaddr_bd 1>;
+	nvmem-cell-names = "mac-address";
+};
+
+&adm_dma {
+	status = "okay";
+};

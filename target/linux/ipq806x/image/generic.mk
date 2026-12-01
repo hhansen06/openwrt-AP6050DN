@@ -189,6 +189,53 @@ define Device/extreme_ap3935
 endef
 TARGET_DEVICES += extreme_ap3935
 
+# Huawei "FatAP" container for the vendor U-Boot ("update system <file>"), built only when
+# STOCK_FW=<path to the vendor FatAP firmware .bin> is given: the bios part and the trailer
+# are taken from the vendor image (not redistributable). One image per boot bank.
+define Build/huawei-fatap
+	$(TOPDIR)/target/linux/ipq806x/image/huawei-fatap.py "$(STOCK_FW)" \
+		$(IMAGE_KERNEL) $@ $(1) $@.fatap
+	mv $@.fatap $@
+endef
+
+# Add per-bank raw kernel blobs (Huawei header page + uImage) to the sysupgrade tar
+define Build/huawei-sysupgrade-blobs
+	rm -rf $@.blobs && mkdir -p $@.blobs/sysupgrade-$(if $(BOARD_NAME),$(BOARD_NAME),$(DEVICE_NAME))
+	$(TOPDIR)/target/linux/ipq806x/image/huawei-kernel-blob.py $(IMAGE_KERNEL) A \
+		$@.blobs/sysupgrade-$(if $(BOARD_NAME),$(BOARD_NAME),$(DEVICE_NAME))/kernel-A
+	$(TOPDIR)/target/linux/ipq806x/image/huawei-kernel-blob.py $(IMAGE_KERNEL) B \
+		$@.blobs/sysupgrade-$(if $(BOARD_NAME),$(BOARD_NAME),$(DEVICE_NAME))/kernel-B
+	tar -rf $@ -C $@.blobs sysupgrade-$(if $(BOARD_NAME),$(BOARD_NAME),$(DEVICE_NAME))/kernel-A \
+		sysupgrade-$(if $(BOARD_NAME),$(BOARD_NAME),$(DEVICE_NAME))/kernel-B
+	rm -rf $@.blobs
+endef
+
+define Device/huawei_ap6050dn
+	$(call Device/LegacyImage)
+	$(call Device/UbiFit)
+	DEVICE_VENDOR := Huawei
+	DEVICE_MODEL := AP6050DN
+	SOC := qcom-ipq8068
+	DEVICE_DTS := qcom-ipq8068-huawei-ap6050dn
+	PAGESIZE := 2048
+	BLOCKSIZE := 128k
+	KERNEL = kernel-bin | append-dtb | uImage none | append-uImage-fakehdr filesystem
+	# 0x4a000000: the zImage decompresses to (load & 0xf8000000) + 0x208000 = 0x48208000;
+	# with 0x41408000 the target would be inside the firmware area (SBL/TZ/SMEM/U-Boot).
+	KERNEL_LOADADDR = 0x4a000000
+	KERNEL_SIZE := 14400k
+	KERNEL_SUFFIX := -uImage
+	IMAGE/nand-sysupgrade.bin := sysupgrade-tar | huawei-sysupgrade-blobs | append-metadata
+	UBINIZE_OPTS := -E 5
+	ifneq ($(STOCK_FW),)
+	IMAGES += huawei-fatap-A.bin huawei-fatap-B.bin
+	IMAGE/huawei-fatap-A.bin := append-ubi | huawei-fatap A
+	IMAGE/huawei-fatap-B.bin := append-ubi | huawei-fatap B
+	endif
+	DEVICE_PACKAGES := ath10k-firmware-qca9984-ct kmod-ath10k-ct
+endef
+TARGET_DEVICES += huawei_ap6050dn
+
 define Device/fortinet_fap-421e
 	$(call Device/FitImage)
 	DEVICE_VENDOR := Fortinet

@@ -51,6 +51,24 @@ platform_do_upgrade() {
 		CI_KERNPART="PriImg"
 		nand_do_upgrade "$1"
 		;;
+	huawei,ap6050dn)
+		# In-place upgrade of the running bank (only the vendor U-Boot can switch banks).
+		# KERNELx = Huawei header page + uImage (kernel-A/-B blob from the tar), ROOTFSx = UBI.
+		# Only use tools available in the upgrade ramfs (no head/sed).
+		bank=
+		for w in $(cat /proc/cmdline); do
+			case "$w" in ubi.mtd=ROOTFSA) bank=A;; ubi.mtd=ROOTFSB) bank=B;; esac
+		done
+		[ -n "$bank" ] || { echo "Cannot determine the active bank"; exit 1; }
+		board_dir="$(tar tf "$1" | grep -m 1 '^sysupgrade-.*/$')"
+		blob="${board_dir}kernel-$bank"
+		tar tf "$1" | grep -q "^$blob\$" || { echo "No kernel blob for bank $bank in image"; exit 1; }
+		tar xf "$1" "$blob" -O > /tmp/kernel-blob.bin || exit 1
+		mtd write /tmp/kernel-blob.bin "KERNEL$bank" || exit 1
+		rm -f /tmp/kernel-blob.bin
+		CI_UBIPART="ROOTFS$bank"
+		nand_do_upgrade "$1"
+		;;
 	linksys,ea7500-v1 |\
 	linksys,ea8500)
 		platform_do_upgrade_linksys "$1"
