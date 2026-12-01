@@ -6,8 +6,6 @@
  *  - The vendor U-Boot (APPSBL, no tftpboot/bootm) boots a "FatAP" container from one of two
  *    banks (KERNELA/ROOTFSA or KERNELB/ROOTFSB). The image build patches the bank into the
  *    kernel command line below (ubi.mtd=ROOTFSA/B).
- *  - A zImage with AUTO_ZRELADDR decompresses to (load address & 0xf8000000) + 0x208000;
- *    the image is therefore linked/loaded at 0x4a000000 and only RAM from 0x48000000 is used.
  *  - An external hardware watchdog on GPIO 6 resets the board ~1.6 s after boot unless it is
  *    toggled; it must be taken over early (CONFIG_GPIO_WATCHDOG_ARCH_INITCALL).
  */
@@ -23,9 +21,9 @@
 	compatible = "huawei,ap6050dn", "qcom,ipq8064";
 
 	memory@0 {
-		/* Only 0x48000000..0x4fffffff (128 MiB) is used: below it are SBL/TZ/SMEM/U-Boot
-		 * and the zImage decompression area. */
-		reg = <0x48000000 0x08000000>;
+		/* 256 MiB at 0x40000000: the first 21 MiB (NSS/SMEM/firmware, see reserved-memory) are not
+		 * used by Linux (as on the vendor kernel, which starts at 0x41500000). */
+		reg = <0x41500000 0x0eb00000>;
 		device_type = "memory";
 	};
 

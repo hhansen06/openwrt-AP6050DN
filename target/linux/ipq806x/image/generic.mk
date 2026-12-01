@@ -220,9 +220,6 @@ define Device/huawei_ap6050dn
 	PAGESIZE := 2048
 	BLOCKSIZE := 128k
 	KERNEL = kernel-bin | append-dtb | uImage none | append-uImage-fakehdr filesystem
-	# 0x4a000000: the zImage decompresses to (load & 0xf8000000) + 0x208000 = 0x48208000;
-	# with 0x41408000 the target would be inside the firmware area (SBL/TZ/SMEM/U-Boot).
-	KERNEL_LOADADDR = 0x4a000000
 	KERNEL_SIZE := 14400k
 	KERNEL_SUFFIX := -uImage
 	IMAGE/nand-sysupgrade.bin := sysupgrade-tar | huawei-sysupgrade-blobs | append-metadata
